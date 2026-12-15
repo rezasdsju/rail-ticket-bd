@@ -1,0 +1,30 @@
+{
+  "name": "rail-ticket-bd",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Railway ticket booking platform — Next.js web + Express API monorepo",
+  "workspaces": [
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "dev": "concurrently --kill-others-on-fail --names api,web --prefix-colors blue,green \"npm run dev:api\" \"npm run dev:web\"",
+    "dev:api": "npm run dev --workspace @rail-ticket-bd/api",
+    "dev:web": "npm run dev --workspace @rail-ticket-bd/web",
+    "build": "npm run build --workspace @rail-ticket-bd/api && npm run build --workspace @rail-ticket-bd/web",
+    "start": "concurrently --kill-others-on-fail --names api,web --prefix-colors blue,green \"npm run start:api\" \"npm run start:web\"",
+    "start:api": "npm run start --workspace @rail-ticket-bd/api",
+    "start:web": "npm run start --workspace @rail-ticket-bd/web",
+    "lint": "npm run lint --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "check": "npm run format:check && npm run lint && npm run typecheck && npm run build"
+  },
+  "devDependencies": {
+    "concurrently": "^10.1.0",
+    "prettier": "^3.10.3"
+  }
+}
