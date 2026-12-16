@@ -1,4 +1,4 @@
-import { MongoClient, type MongoClientOptions } from 'mongodb';
+import { MongoClient, type Db, type MongoClientOptions } from 'mongodb';
 import { env } from '../config/env.js';
 import { logger } from '../shared/logger.js';
 
@@ -60,13 +60,19 @@ export async function connectMongo(): Promise<MongoClient> {
   return connecting;
 }
 
+/** Returns the shared application database handle, connecting if necessary. */
+export async function getMongoDb(): Promise<Db> {
+  const activeClient = client ?? (await connectMongo());
+  return activeClient.db(env.MONGODB_DB_NAME);
+}
+
 /**
  * Checks database reachability for readiness probes. If the API started while
  * MongoDB was unavailable, this attempts to establish the connection again.
  */
 export async function pingMongo(): Promise<void> {
-  const activeClient = client ?? (await connectMongo());
-  await activeClient.db(env.MONGODB_DB_NAME).command({ ping: 1 }, { timeoutMS: 2000 });
+  const db = await getMongoDb();
+  await db.command({ ping: 1 }, { timeoutMS: 2000 });
 }
 
 export async function disconnectMongo(): Promise<void> {
