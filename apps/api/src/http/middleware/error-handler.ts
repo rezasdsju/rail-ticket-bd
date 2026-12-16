@@ -21,6 +21,15 @@ function isJsonParseError(error: unknown): boolean {
   );
 }
 
+function isDuplicateKeyError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error as { code?: unknown }).code === 11000
+  );
+}
+
 function toAppError(error: unknown): AppError {
   if (error instanceof AppError) {
     return error;
@@ -37,6 +46,10 @@ function toAppError(error: unknown): AppError {
 
   if (isJsonParseError(error)) {
     return new AppError(400, 'VALIDATION_FAILED', 'Request body is not valid JSON');
+  }
+
+  if (isDuplicateKeyError(error)) {
+    return new AppError(409, 'VALIDATION_FAILED', 'Resource already exists');
   }
 
   return new AppError(500, 'INTERNAL', 'An unexpected error occurred');
