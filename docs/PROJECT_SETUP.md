@@ -1,13 +1,15 @@
 # Project Setup
 
-**Status:** Foundation scaffold verified  
-**Last updated:** 2026-12-15  
+**Status:** Foundation + catalog/search/availability verified (in-memory test repositories; MongoDB unavailable on verification host)  
+**Last updated:** 2026-12-16  
 **Stack:** Next.js (App Router) + TypeScript (`web`) · Express.js + TypeScript (`api`) · MongoDB replica set  
 **Related:** [`DEVELOPMENT_ROADMAP.md`](./DEVELOPMENT_ROADMAP.md) · [`ARCHITECTURE.md`](./ARCHITECTURE.md) · [`TECHNICAL_DECISIONS.md`](./TECHNICAL_DECISIONS.md)
 
-This document describes the repository foundation only. No business features
-(authentication, catalog, inventory/holds, bookings, payments, email, operator
-or admin flows) are implemented yet; see the roadmap for delivery order.
+This document describes the repository foundation plus the implemented
+catalog/search/availability milestone and the minimal session-auth prerequisite
+used to protect operator routes. It does not claim full authentication
+(registration, login, password reset, CSRF, rate limits), bookings, payments,
+email, manifests, or admin flows; see the roadmap for delivery order.
 
 ---
 
@@ -17,7 +19,7 @@ or admin flows) are implemented yet; see the roadmap for delivery order.
 | --- | --- |
 | Monorepo | npm workspaces (`apps/api`, `apps/web`), root scripts, shared Prettier config |
 | Frontend | Next.js 16 App Router + TypeScript, minimal landing shell, same-origin `/api/*` rewrite proxy to Express |
-| Backend | Express 5 + TypeScript (ESM), modular `router → controller → service` layout under `src/modules`, `platform/health` only |
+| Backend | Express 5 + TypeScript (ESM), modular `router → controller → service` layout under `src/modules`; `platform/health`, minimal `auth` session/capability prerequisite, `inventory` read-side seat availability, and `catalog` (stations, trains, routes, schedules, materialised departures, search, operator views) |
 | Database | Official MongoDB Node driver configured with pooling, timeouts, majority write concern, primary reads, replica-set detection warning and health ping |
 | Environment validation | Zod schema in `apps/api/src/config/env.ts` (fail-fast, clear errors, no secret values printed); `apps/web/next.config.ts` validates `API_PROXY_TARGET` |
 | Logging | Pino structured JSON logs with service name, ISO timestamps, redaction, per-request `traceId`, duration/status/outcome; query strings and bodies are never logged |
@@ -26,7 +28,7 @@ or admin flows) are implemented yet; see the roadmap for delivery order.
 | Shutdown | SIGINT/SIGTERM graceful HTTP + MongoDB shutdown with forced-exit timeout |
 | Tooling | ESLint flat configs for both apps, Prettier, EditorConfig, `.gitignore`, `.env.example` files, development/build/start/lint/typecheck/format scripts |
 
-**Deliberately excluded from this phase:** business routes, database collections/indexes, authentication, sessions, payments, email, background jobs, Docker files, CI pipeline configuration. These are sequenced in the roadmap.
+**Deliberately excluded from this phase:** full authentication flows (registration, email verification, login/logout, password reset, session rotation, CSRF, rate limiting), booking holds/payments/email, the operator manifest endpoint, admin modules, background jobs, Docker files, and CI pipeline configuration. These are sequenced in the roadmap. MongoDB collection validators/migrations are not yet applied by this module; only catalog indexes are ensured lazily.
 
 ---
 
@@ -159,7 +161,8 @@ Run from the repository root:
 | `npm run start` | Runs both production builds concurrently (`start:api` + `start:web`); set `NODE_ENV=production` in the deployment environment (the local `.env.example` uses `development`) |
 | `npm run start:api` / `npm run start:web` | Run one production build |
 | `npm run lint` | ESLint across both workspaces |
-| `npm run typecheck` | `tsc --noEmit` across both workspaces |
+| `npm run typecheck` | `tsc --noEmit` across both workspaces (API includes `tsconfig.test.json` for tests) |
+| `npm test` | API unit + HTTP integration tests via Node's built-in test runner and `tsx` (in-memory repositories; no MongoDB required) |
 | `npm run format` | Prettier write across the repo (docs excluded via `.prettierignore`) |
 | `npm run format:check` | Prettier check |
 | `npm run check` | Full local gate: `format:check` → `lint` → `typecheck` → `build` |
@@ -187,6 +190,14 @@ Run from the repository root:
 | --- | --- | --- |
 | `GET` | `/api/health` | Liveness. Always `200` while the process is running: `{ "status": "ok", "service": "api", "timestamp": "...", "uptimeSeconds": n }`. No database call. |
 | `GET` | `/api/health/ready` | Readiness. Pings MongoDB (attempting connection if startup connection failed). `200 { "status": "ready", "checks": { "mongodb": "up" } }` or `503 { "status": "not_ready", "checks": { "mongodb": "down" }, "traceId": "..." }`. |
+| `GET` | `/api/stations` | Active stations for typeahead; optional `q` filter (`422` on invalid query). |
+| `GET` | `/api/search` | Departure search by `origin`, `destination`, `date`, `page`, `limit`; returns ordered journey summaries, pagination, and 0–30 day window (`422` validation/outside-window). |
+| `GET` | `/api/departures/{id}` | Departure detail with seat map and `bookingClosesAt` (departure minus 15 minutes). |
+| `GET` | `/api/departures/{id}/seats` | Live seat states with lazy expiry of timed-out holds. |
+| `GET/POST/PATCH` | `/api/operator/trains[/{id}]` | Operator/admin train management; operators see/change only own trains; capacity guard (`CAPACITY_BELOW_ALLOCATED`). Requires session with `catalog:write`. |
+| `GET/POST/PATCH` | `/api/operator/routes[/{id}]` | Operator/admin route management with stop validation and sold-seat freeze (`RECORD_FROZEN`). |
+| `GET/POST/PATCH` | `/api/operator/schedules[/{id}]` | Operator/admin schedule management, departure materialisation, and sold-seat freeze. |
+| `GET` | `/api/operator/departures` | Occupancy/status per departure for a date; operators see only own trains, admins see all. |
 
 The API binds HTTP **before** attempting MongoDB connection, so liveness works
 during database outages and readiness reports the failure. On startup without a
@@ -238,7 +249,13 @@ All application errors go through the centralized error middleware and return:
   require a replica set (AD-2);
 - `pingMongo()` used by readiness and `disconnectMongo()` used during shutdown.
 
-No collections, indexes, validators, or migrations exist yet.
+Catalog collections (`stations`, `trains`, `routes`, `schedules`,
+`departures`) and their indexes (including the unique
+`{scheduleId, serviceDate}` departure index and single-field
+`{"seats.holdExpiresAt"}` index) are declared in
+`apps/api/src/modules/catalog/catalog.indexes.ts` and ensured lazily by the
+Mongo repository on first use. Collection `$jsonSchema` validators and
+migrations are not yet implemented.
 
 ### Graceful shutdown
 
@@ -274,6 +291,13 @@ stuck, the timer terminates the process.
 | Env validation | Start API with invalid `MONGODB_URI` / non-numeric `PORT` | Exit code `1` before listening; listed `PORT` and `MONGODB_URI` field errors |
 | Structured logs | Inspect API stdout | JSON lines with `traceId`, original `path` (token query string omitted: `/api/health`), status, duration |
 | Graceful shutdown | Stop servers via test harness | Not directly exercised — harness force-terminated the process tree on Windows; implementation uses SIGINT/SIGTERM handlers with a 10 s forced-exit timer |
+| Catalog unit + HTTP tests | `npm test` | Passed — 27 tests (validation, auth/ownership, search, availability/lazy expiry, capacity/freeze guards, index specs) using in-memory repositories |
+| Full local gate | `npm run check` | Passed after catalog/test changes (format, lint, typecheck incl. tests, API build, Next build) |
+
+> Catalog HTTP tests use injected in-memory `CatalogRepository` and
+> `SessionRepository` implementations with a fixed clock; no live MongoDB
+> repository/readiness `200` integration test has been run because no MongoDB
+> server is installed on the verification host.
 
 **Actual observed responses (dev and production runs):**
 
@@ -294,9 +318,9 @@ stuck, the timer terminates the process.
 Follow [`DEVELOPMENT_ROADMAP.md`](./DEVELOPMENT_ROADMAP.md):
 
 1. Confirm decision gates (especially AD-14 API hosting and Q19/Q20 schema decisions) and provision a MongoDB replica set.
-2. Start M1 (`auth`) and M2 (`catalog`) in parallel.
-3. Add the replica-set integration/concurrency test harness alongside M4.
-4. Add CI to run `npm run check` plus integration tests.
+2. Complete M1 (`auth`): registration/login/verification/password reset/session rotation, CSRF, rate limits, and admin user management; only minimal session lookup/capability checks exist now.
+3. Run catalog/search tests against MongoDB and add the replica-set integration/concurrency test harness alongside M4.
+4. Implement bookings/payments/email and the deferred operator manifest endpoint; add CI to run `npm run check` plus integration tests.
 
 When adding a business module, follow `apps/api/src/modules/README.md`:
 create a private module folder with a `public.ts` façade, expose only services to
